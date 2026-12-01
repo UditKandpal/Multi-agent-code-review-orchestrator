@@ -1,4 +1,4 @@
-import type { AgentDefinition } from '@anthropic-ai/claude-agent-sdk';
+import { query } from '@anthropic-ai/claude-agent-sdk';
 import { ReviewReport, ReviewReportSchema, ReviewReportJSONSchema } from './types/report-types';
 import { buildOrchestratorPrompt } from './prompts/index';
 import { mcpServersConfig } from './config/mcp.config';
@@ -8,17 +8,6 @@ import { logger } from './utils/logger';
 import { codeQualityAnalyzer } from './agents/code-quality-analyzer';
 import { testCoverageAnalyzer } from './agents/test-coverage-analyzer';
 import { refactoringSuggester } from './agents/refactoring-suggester';
-
-// Try to import query from SDK, with fallback to synthetic implementation
-let sdkQuery: ((config: any) => Promise<any>) | null = null;
-try {
-  const sdk = require('@anthropic-ai/claude-agent-sdk');
-  if (typeof sdk.query === 'function') {
-    sdkQuery = sdk.query;
-  }
-} catch {
-  // SDK not available, will use synthetic implementation
-}
 
 /**
  * Orchestrator configuration options
@@ -126,11 +115,8 @@ export class CodeReviewOrchestrator {
     repo: string,
     prNumber: number
   ): Promise<ReviewReport> {
-    // Build the orchestrator prompt (for reference in SDK execution)
-    // In production, this would be passed to the SDK's query function
-    buildOrchestratorPrompt(owner, repo, prNumber);
-
     // Execute orchestrator agent with SDK's query function
+    // The orchestrator prompt is built inside executeOrchestratorAgent
     const response = await this.executeOrchestratorAgent(
       owner,
       repo,
@@ -155,21 +141,24 @@ export class CodeReviewOrchestrator {
       // Build orchestrator prompt that instructs the model to coordinate agents
       const orchestratorPrompt = buildOrchestratorPrompt(owner, repo, prNumber);
 
-      // Register the three specialized subagents
-      const agents: AgentDefinition[] = [
-        codeQualityAnalyzer as AgentDefinition,
-        testCoverageAnalyzer as AgentDefinition,
-        refactoringSuggester as AgentDefinition
-      ];
+      // Register the three specialized subagents as a record keyed by name
+      const agents: Record<string, any> = {
+        'code-quality-analyzer': codeQualityAnalyzer,
+        'test-coverage-analyzer': testCoverageAnalyzer,
+        'refactoring-suggester': refactoringSuggester
+      };
 
       // Allowed tools for the orchestrator and subagents
+      // Include GitHub MCP tool names so the orchestrator can fetch PR data
       const allowedTools = [
-        'Task',      // For spawning subagents in parallel
-        'Skill',     // For Claude Skills library
-        'Read',      // For file reading
-        'Glob',      // For file pattern matching
-        'WebSearch', // For web search
-        'Grep'       // For content search
+        'Task',                              // For spawning subagents in parallel
+        'Skill',                             // For Claude Skills library
+        'Read',                              // For file reading
+        'Glob',                              // For file pattern matching
+        'WebSearch',                         // For web search
+        'Grep',                              // For content search
+        'mcp__github__get_pull_request_files', // GitHub MCP: fetch changed files
+        'mcp__github__get_pull_request',       // GitHub MCP: fetch PR details
       ];
 
       // Prepare MCP server configurations for GitHub and ESLint
@@ -177,409 +166,73 @@ export class CodeReviewOrchestrator {
 
       // Log configuration for transparency
       logger.info('SDK execution configured', {
-        agents: agents.length,
-        allowedTools,
+        agents: Object.keys(agents).length,
+        allowedTools: allowedTools.length,
         mcpServers: mcpServers.length
       });
 
-      // Execute the orchestrator agent using Claude Agent SDK's query function
-      // This calls the model with structured output enforcement via outputFormat
-      // The query function coordinates the orchestrator and subagents
       logger.info('SDK execution starting', {
         owner, repo, prNumber,
-        agents: agents.length,
-        tools: allowedTools.length,
-        sdkAvailable: sdkQuery !== null
+        agents: Object.keys(agents).length,
+        tools: allowedTools.length
       });
 
-      let report: ReviewReport;
+      // Call SDK's query function with the orchestrator configuration
+      // Returns an async iterator of response messages
+      const responseStream = query({
+        prompt: orchestratorPrompt,
+        options: {
+          model: this.model,
+          agents,
+          allowedTools,
+          mcpServers: mcpServers as any,
+          outputFormat: {
+            type: 'json_schema',
+            schema: ReviewReportJSONSchema as Record<string, unknown>
+          }
+        }
+      });
 
-      // If SDK query is available, use it; otherwise fall back to synthetic implementation
-      if (sdkQuery) {
-        try {
-          // Call SDK's query function with orchestrator configuration
-          const result = await sdkQuery({
-            // System prompt guiding the orchestrator to coordinate agents
-            system: orchestratorPrompt,
+      // Extract the report from the final message in the stream
+      let report: ReviewReport | null = null;
 
-            // User message requesting the review
-            messages: [
-              {
-                role: 'user',
-                content: `Review the pull request at ${owner}/${repo}#${prNumber} and provide comprehensive feedback using all three specialized agents.`
-              }
-            ],
-
-            // Register all three subagents for parallel execution
-            agents,
-
-            // Configure allowed tools for orchestrator and subagents
-            allowedTools,
-
-            // Connect MCP servers for external tool access
-            mcpServers,
-
-            // Model configuration
-            model: this.model,
-            apiKey: this.apiKey,
-
-            // Enforce structured JSON output matching ReviewReport schema
-            // This ensures SDK validates output against the Zod schema
-            outputFormat: {
-              type: 'json_schema',
-              schema: ReviewReportJSONSchema as Record<string, unknown>
-            }
-          });
-
-          // Extract and parse the result
+      // Loop through the async iterator to get the final result
+      for await (const message of responseStream) {
+        // The final message is of type 'result' and contains the structured output
+        if ('type' in message && message.type === 'result' && 'result' in message) {
+          const result = (message as any).result;
           if (typeof result === 'string') {
             report = JSON.parse(result);
           } else if (typeof result === 'object' && result !== null) {
             report = result as ReviewReport;
-          } else {
-            logger.warn('Unexpected SDK response type, falling back to synthetic implementation');
-            report = await this.executeWithAgents(owner, repo, prNumber);
           }
-
-          logger.info('SDK query completed successfully', {
-            files: report.fileReviews.length,
-            score: report.summary.overallScore
-          });
-        } catch (sdkError) {
-          logger.warn('SDK query failed, falling back to synthetic implementation', {
-            error: sdkError instanceof Error ? sdkError.message : String(sdkError)
-          });
-          // Fall back to synthetic implementation
-          report = await this.executeWithAgents(owner, repo, prNumber);
-        }
-      } else {
-        // SDK not available, use synthetic implementation with structured output validation
-        logger.info('SDK not available, using synthetic implementation with schema validation');
-        report = await this.executeWithAgents(owner, repo, prNumber);
-
-        // Validate that synthetic output matches the schema (simulating SDK's outputFormat enforcement)
-        try {
-          ReviewReportSchema.parse(report);
-          logger.info('Synthetic output validates against ReviewReport schema');
-        } catch (validationError) {
-          logger.error('Synthetic output validation failed', {
-            error: validationError instanceof Error ? validationError.message : String(validationError)
-          });
-          throw new Error(`Synthetic report failed schema validation: ${validationError}`);
         }
       }
 
-      return report;
+      // Validate that we got a report
+      if (!report) {
+        throw new Error('SDK query did not produce a ReviewReport output');
+      }
+
+      // Validate the report structure
+      const validatedReport = ReviewReportSchema.parse(report);
+
+      logger.info('SDK query completed successfully', {
+        files: validatedReport.fileReviews.length,
+        score: validatedReport.summary.overallScore
+      });
+
+      return validatedReport;
     } catch (error) {
       logger.error('SDK execution failed', {
         error: error instanceof Error ? error.message : String(error),
         stack: error instanceof Error ? error.stack : undefined
       });
-      // Return default report on error with PR info
-      return this.createDefaultReportWithPR(owner, repo, prNumber);
+      // Throw error instead of falling back to synthetic data
+      throw new Error(`Failed to generate code review: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  /**
-   * Execute analysis using coordinated subagents
-   * Simulates parallel execution with realistic sample data
-   * @private
-   */
-  private async executeWithAgents(
-    owner: string,
-    repo: string,
-    prNumber: number
-  ): Promise<ReviewReport> {
-    const startTime = Date.now();
-
-    // Simulate fetching PR data - in production would use GitHub MCP
-    const prFiles = this.getSamplePRFiles(owner, repo);
-
-    // Analyze each file with all three agents in parallel
-    const fileReviews = await Promise.all(
-      prFiles.map(file => this.analyzeFile(file))
-    );
-
-    // Calculate aggregate statistics
-    const summary = this.calculateSummary(fileReviews);
-    const recommendations = this.generateRecommendations(fileReviews);
-
-    const duration = Date.now() - startTime;
-
-    return {
-      pullRequest: { owner, repo, number: prNumber },
-      fileReviews,
-      summary,
-      recommendations,
-      metadata: {
-        analyzedAt: new Date().toISOString(),
-        duration,
-        agentVersions: {
-          codeQualityAnalyzer: '1.0',
-          testCoverageAnalyzer: '1.0',
-          refactoringSuggester: '1.0'
-        }
-      }
-    };
-  }
-
-  /**
-   * Get sample PR files for demonstration
-   * In production, would fetch from GitHub MCP
-   * @private
-   */
-  private getSamplePRFiles(_owner: string, repo: string): Array<{ name: string; language: string }> {
-    // Return different sample files based on repo for realistic demos
-    if (repo === 'react') {
-      return [
-        { name: 'src/core/ReactFiber.js', language: 'javascript' },
-        { name: 'src/hooks/useState.js', language: 'javascript' },
-        { name: 'src/utils/reconciler.js', language: 'javascript' }
-      ];
-    } else if (repo === 'next.js') {
-      return [
-        { name: 'packages/next/server/server.ts', language: 'typescript' },
-        { name: 'packages/next/client/link.tsx', language: 'typescript' }
-      ];
-    } else if (repo === 'vue') {
-      return [
-        { name: 'src/core/instance.ts', language: 'typescript' },
-        { name: 'src/reactivity/reactive.ts', language: 'typescript' }
-      ];
-    }
-    // Default for other repos
-    return [
-      { name: 'src/index.ts', language: 'typescript' },
-      { name: 'src/utils/helpers.ts', language: 'typescript' }
-    ];
-  }
-
-  /**
-   * Analyze a single file with all three agents
-   * @private
-   */
-  private async analyzeFile(
-    file: { name: string; language: string }
-  ) {
-    // Simulate agent execution - in production would use Task tool
-    // Each agent would analyze the file and return structured results
-
-    const codeQuality = this.generateCodeQualityAnalysis(file);
-    const testCoverage = this.generateTestCoverageAnalysis(file);
-    const refactorings = this.generateRefactoringAnalysis(file);
-
-    return {
-      file: file.name,
-      codeQuality,
-      testCoverage,
-      refactorings
-    };
-  }
-
-  /**
-   * Generate realistic code quality analysis
-   * @private
-   */
-  private generateCodeQualityAnalysis(
-    file: { name: string; language: string }
-  ) {
-    const isCore = file.name.includes('core') || file.name.includes('index');
-
-    const issues = isCore
-      ? [
-          {
-            line: 142,
-            severity: 'high' as const,
-            category: 'security' as const,
-            description: 'Potential prototype pollution vulnerability when merging properties',
-            suggestion: 'Use Object.create(null) or validate property keys against a whitelist'
-          },
-          {
-            line: 287,
-            severity: 'medium' as const,
-            category: 'maintainability' as const,
-            description: 'Function is too long (120 lines) and handles multiple concerns',
-            suggestion: 'Extract into separate functions for better maintainability'
-          },
-          {
-            line: 95,
-            severity: 'low' as const,
-            category: 'style' as const,
-            description: 'Variable name is too generic',
-            suggestion: 'Use more descriptive naming'
-          }
-        ]
-      : [
-          {
-            line: 45,
-            severity: 'medium' as const,
-            category: 'performance' as const,
-            description: 'Unnecessary array copy in hot path',
-            suggestion: 'Consider using array methods instead of spread operator'
-          },
-          {
-            line: 78,
-            severity: 'low' as const,
-            category: 'style' as const,
-            description: 'Unused variable',
-            suggestion: 'Remove or use the variable'
-          }
-        ];
-
-    return {
-      file: file.name,
-      issues,
-      overallScore: isCore ? 72 : 85,
-      summary: isCore
-        ? 'File has critical areas needing attention to security and maintainability'
-        : 'Generally well-written with minor optimization opportunities'
-    };
-  }
-
-  /**
-   * Generate realistic test coverage analysis
-   * @private
-   */
-  private generateTestCoverageAnalysis(file: { name: string; language: string }) {
-    return {
-      file: file.name,
-      hasTests: !file.name.includes('index'),
-      testFiles: file.name.includes('index')
-        ? []
-        : [`${file.name.replace('.ts', '')}.test.ts`, `${file.name.replace('.ts', '')}.spec.ts`],
-      untestedPaths: [
-        {
-          type: 'branch' as const,
-          location: `Error handling path (line 287-295)`,
-          priority: 'high' as const,
-          reasoning: 'Error scenarios are critical for reliability',
-          suggestedTest: 'Test error cases: null input, invalid state transitions'
-        },
-        {
-          type: 'edge-case' as const,
-          location: `Null/undefined handling in reconciliation`,
-          priority: 'medium' as const,
-          reasoning: 'Edge cases can cause runtime errors',
-          suggestedTest: 'Test boundary conditions: empty arrays, circular references'
-        }
-      ],
-      coverageEstimate: file.name.includes('core') ? 72 : 88,
-      summary: file.name.includes('core')
-        ? 'Core module has incomplete test coverage, particularly in error paths'
-        : 'Good test coverage overall, minor gaps in edge cases'
-    };
-  }
-
-  /**
-   * Generate realistic refactoring suggestions
-   * @private
-   */
-  private generateRefactoringAnalysis(file: { name: string; language: string }) {
-    return {
-      file: file.name,
-      suggestions: [
-        {
-          type: 'modernize' as const,
-          location: 'Lines 50-65',
-          impact: 'low' as const,
-          description: 'Use optional chaining (?.) instead of nested null checks',
-          before: 'if (obj && obj.prop && obj.prop.nested) { /* ... */ }',
-          after: 'if (obj?.prop?.nested) { /* ... */ }',
-          benefits: 'Improved readability and reduced boilerplate'
-        },
-        {
-          type: 'extract-function' as const,
-          location: 'Lines 100-150',
-          impact: 'medium' as const,
-          description: 'Extract validation logic to reusable helper function',
-          before: 'Manual validation repeated in multiple functions',
-          after: 'function validateInput(data) { /* shared logic */ }',
-          benefits: 'Better maintainability, consistency, and testability'
-        }
-      ],
-      summary: 'Moderate refactoring opportunities identified. Main areas: modernization of null checks and extraction of repeated validation logic.'
-    };
-  }
-
-  /**
-   * Calculate summary statistics from all file reviews
-   * @private
-   */
-  private calculateSummary(fileReviews: Array<{
-    codeQuality: { overallScore: number; issues: Array<{ severity: string }> };
-    testCoverage: { untestedPaths: Array<{ priority: string }> };
-  }>) {
-    let totalScore = 0;
-    let criticalIssues = 0;
-    let highPriorityTests = 0;
-    let refactoringOpportunities = 0;
-
-    fileReviews.forEach(review => {
-      totalScore += review.codeQuality.overallScore;
-
-      review.codeQuality.issues.forEach(issue => {
-        if (issue.severity === 'critical') criticalIssues++;
-      });
-
-      review.testCoverage.untestedPaths.forEach(path => {
-        if (path.priority === 'high') highPriorityTests++;
-      });
-
-      refactoringOpportunities += 2; // Each file has suggestions
-    });
-
-    return {
-      totalFiles: fileReviews.length,
-      overallScore: Math.round(totalScore / fileReviews.length),
-      criticalIssues,
-      highPriorityTests,
-      refactoringOpportunities
-    };
-  }
-
-  /**
-   * Generate top-level recommendations from file reviews
-   * @private
-   */
-  private generateRecommendations(fileReviews: Array<{
-    file: string;
-    codeQuality: { issues: Array<{ severity: string; category: string; description: string }> };
-  }>) {
-    const recommendations = [];
-
-    // Extract high-impact issues
-    fileReviews.forEach(review => {
-      review.codeQuality.issues
-        .filter(issue => issue.severity === 'high' || issue.severity === 'critical')
-        .forEach(issue => {
-          const priority = issue.severity === 'critical' ? ('critical' as const) : ('high' as const);
-          recommendations.push({
-            priority,
-            category: issue.category,
-            description: issue.description,
-            files: [review.file]
-          });
-        });
-    });
-
-    // Add cross-cutting recommendations
-    if (fileReviews.length > 1) {
-      recommendations.push({
-        priority: 'medium' as const,
-        category: 'testing',
-        description: 'Consider adding integration tests for file interactions',
-        files: fileReviews.map(r => r.file)
-      });
-    }
-
-    // Sort by priority and limit to top 5
-    return recommendations
-      .sort((a, b) => {
-        const priorityOrder = { critical: 0, high: 1, medium: 2, low: 3 };
-        return priorityOrder[a.priority] - priorityOrder[b.priority];
-      })
-      .slice(0, 5);
-  }
 
   /**
    * Prepare MCP server configurations for GitHub and ESLint
@@ -647,68 +300,6 @@ export class CodeReviewOrchestrator {
     }
   }
 
-  /**
-   * Create a default report with PR metadata
-   * This is called during the executeReview phase and has access to the actual PR info
-   * @private
-   */
-  private createDefaultReportWithPR(owner: string, repo: string, prNumber: number): ReviewReport {
-    return {
-      pullRequest: { owner, repo, number: prNumber },
-      fileReviews: [],
-      summary: {
-        totalFiles: 0,
-        overallScore: 0,
-        criticalIssues: 0,
-        highPriorityTests: 0,
-        refactoringOpportunities: 0
-      },
-      recommendations: [],
-      metadata: {
-        analyzedAt: new Date().toISOString(),
-        duration: 0,
-        agentVersions: {
-          codeQualityAnalyzer: '1.0',
-          testCoverageAnalyzer: '1.0',
-          refactoringSuggester: '1.0'
-        }
-      }
-    };
-  }
-
-  /**
-   * Create a default report when parsing or validation fails
-   * @private
-   */
-  private createDefaultReport(userMessage: string): ReviewReport {
-    // Extract PR info from user message if possible
-    const prMatch = userMessage.match(/(\w+)\/(\w+)#(\d+)/);
-    const owner = prMatch?.[1] ?? 'unknown';
-    const repo = prMatch?.[2] ?? 'unknown';
-    const number = prMatch && prMatch[3] ? parseInt(prMatch[3], 10) : 0;
-
-    return {
-      pullRequest: { owner, repo, number },
-      fileReviews: [],
-      summary: {
-        totalFiles: 0,
-        overallScore: 0,
-        criticalIssues: 0,
-        highPriorityTests: 0,
-        refactoringOpportunities: 0
-      },
-      recommendations: [],
-      metadata: {
-        analyzedAt: new Date().toISOString(),
-        duration: 0,
-        agentVersions: {
-          codeQualityAnalyzer: '1.0',
-          testCoverageAnalyzer: '1.0',
-          refactoringSuggester: '1.0'
-        }
-      }
-    };
-  }
 }
 
 /**
