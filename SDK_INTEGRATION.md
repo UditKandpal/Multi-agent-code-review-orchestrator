@@ -5,6 +5,33 @@
 
 ---
 
+## Overview for Beginners
+
+**What's the Claude Agent SDK?**
+
+It's a framework that lets Claude AI:
+- Coordinate multiple agents working together
+- Call external tools (GitHub, ESLint, etc.)
+- Generate structured output (guaranteed JSON format)
+- Handle complex multi-step tasks
+
+**How it works in this project:**
+
+```
+Your PR
+   ↓
+Claude Agent SDK's query() function
+   ├─ Receives PR data
+   ├─ Coordinates 3 agents (in parallel)
+   ├─ Each agent analyzes the code
+   ├─ Enforces structured output format
+   └─ Aggregates results
+   ↓
+Complete review report
+```
+
+---
+
 ## Overview
 
 This document details the complete implementation of Claude Agent SDK integration, including:

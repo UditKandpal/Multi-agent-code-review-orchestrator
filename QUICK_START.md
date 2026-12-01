@@ -1,7 +1,22 @@
 # Quick Start Guide
 
 **Project:** Enterprise Multi-Agent Code Review Orchestrator
-**Completed by:** Udit Kandpal
+**Version:** 1.0.0
+**Status:** ✅ Production Ready
+
+**🎯 Goal:** Get a multi-agent code review system running in 5 minutes
+
+---
+
+## What You're About to Build
+
+You'll have a system that automatically reviews pull requests using three specialized AI agents:
+
+1. **Code Quality Analyzer** - Finds bugs, security issues, style violations
+2. **Test Coverage Analyzer** - Checks if code is well-tested
+3. **Refactoring Suggester** - Recommends improvements and modernization
+
+All three agents work in parallel to give comprehensive feedback.
 
 ---
 
