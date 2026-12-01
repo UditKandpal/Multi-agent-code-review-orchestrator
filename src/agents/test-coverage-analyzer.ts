@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { TestCoverageResultSchema } from '../types/analysis-results';
+import { TEST_COVERAGE_ANALYZER_PROMPT } from '../prompts/index';
 
 /**
  * Test Coverage Analyzer Subagent
@@ -16,48 +17,28 @@ import { TestCoverageResultSchema } from '../types/analysis-results';
  * - Integration points requiring testing
  */
 
-export interface TestCoverageAnalyzerConfig {
-  model?: string;
-  tools?: string[];
-  useExtendedThinking?: boolean;
-}
-
 /**
  * Agent definition for Test Coverage Analysis
- * Compatible with Claude Agent SDK
+ * Compatible with Claude Agent SDK using AgentDefinition structure
  */
 export const testCoverageAnalyzer = {
   id: 'test-coverage-analyzer',
   name: 'Test Coverage Analyzer',
   description: 'Identifies untested code paths, missing edge cases, and coverage gaps. Uses extended thinking for deep analysis of complex control flow and edge conditions.',
 
+  prompt: TEST_COVERAGE_ANALYZER_PROMPT,
+
   model: 'inherit', // Inherits model from orchestrator
 
   tools: [
     // File reading and test discovery
-    'read_file',
-    'list_files',
+    'Read',
+    'Glob',
     // For analyzing test frameworks
-    'web_search',
+    'WebSearch',
     // Claude Skills for framework-specific analysis
-    'skill'
-  ],
-
-  config: {
-    analysisApproach: 'extended-thinking',
-    priorityFactors: [
-      'execution-frequency',
-      'risk-level',
-      'complexity',
-      'security-impact'
-    ],
-    testTypes: [
-      'unit-tests',
-      'integration-tests',
-      'edge-case-tests',
-      'error-handling-tests'
-    ]
-  }
+    'Skill'
+  ]
 };
 
 /**

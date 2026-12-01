@@ -10,20 +10,17 @@
 export {
   codeQualityAnalyzer,
   codeQualityOutputSchema,
-  type CodeQualityOutput,
-  type CodeQualityAnalyzerConfig
+  type CodeQualityOutput
 } from './code-quality-analyzer';
 
 export {
   testCoverageAnalyzer,
   testCoverageOutputSchema,
-  type TestCoverageOutput,
-  type TestCoverageAnalyzerConfig
+  type TestCoverageOutput
 } from './test-coverage-analyzer';
 
 export {
   refactoringSuggester,
   refactoringOutputSchema,
-  type RefactoringOutput,
-  type RefactoringSuggesterConfig
+  type RefactoringOutput
 } from './refactoring-suggester';

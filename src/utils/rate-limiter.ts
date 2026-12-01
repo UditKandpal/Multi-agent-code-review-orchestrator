@@ -83,7 +83,9 @@ export class RateLimiter {
     // Update last request with actual token count if provided
     if (actualTokens !== undefined && this.requestHistory.length > 0) {
       const lastRequest = this.requestHistory[this.requestHistory.length - 1];
-      lastRequest.tokens = actualTokens;
+      if (lastRequest) {
+        lastRequest.tokens = actualTokens;
+      }
     }
 
     // Wake up next waiting request
@@ -172,7 +174,12 @@ export class RateLimiter {
       }
 
       // Calculate wait time until oldest request expires
-      const oldestTimestamp = this.requestHistory[0].timestamp;
+      const oldestRecord = this.requestHistory[0];
+      if (!oldestRecord) {
+        break;
+      }
+
+      const oldestTimestamp = oldestRecord.timestamp;
       const expirationTime = oldestTimestamp + 60000; // 60 second window
       const now = Date.now();
       let waitTime = expirationTime - now + 100; // Add small buffer

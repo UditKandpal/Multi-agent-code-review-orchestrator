@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CodeQualityResultSchema } from '../types/analysis-results';
+import { CODE_QUALITY_ANALYZER_PROMPT } from '../prompts/index';
 
 /**
  * Code Quality Analyzer Subagent
@@ -17,37 +18,28 @@ import { CodeQualityResultSchema } from '../types/analysis-results';
  * - security-analysis for security issues
  */
 
-export interface CodeQualityAnalyzerConfig {
-  model?: string;
-  tools?: string[];
-}
-
 /**
  * Agent definition for Code Quality Analysis
- * Compatible with Claude Agent SDK
+ * Compatible with Claude Agent SDK using AgentDefinition structure
  */
 export const codeQualityAnalyzer = {
   id: 'code-quality-analyzer',
   name: 'Code Quality Analyzer',
   description: 'Analyzes code for security vulnerabilities, performance issues, maintainability concerns, and best practice violations. Uses Claude Skills for language-specific insights.',
 
+  prompt: CODE_QUALITY_ANALYZER_PROMPT,
+
   model: 'inherit', // Inherits model from orchestrator
 
   tools: [
-    // File reading tools
-    'read_file',
-    'list_files',
-    // Web search for security bulletins
-    'web_search',
+    // File reading tools - use SDK tool names
+    'Read',
+    'Glob',
+    // Search for security bulletins and reference materials
+    'WebSearch',
     // Claude Skills for language-specific analysis
-    'skill'
-  ],
-
-  config: {
-    supportedLanguages: ['javascript', 'typescript', 'python', 'java', 'go'],
-    analysisDepth: 'detailed',
-    severityLevels: ['critical', 'high', 'medium', 'low', 'info']
-  }
+    'Skill'
+  ]
 };
 
 /**
